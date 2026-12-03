@@ -13,6 +13,21 @@ const SCAN_INTERVAL_MS = 400;     // safety-net scan in addition to the Mutation
 const PERSIST_THROTTLE_MS = 300;
 const CAPTIONS_RETRY_MS = 3000;
 const PARTICIPANT_SCAN_MS = 5000;
+// The capturing tab refreshes captureHeartbeat at least this often; older means the capture was abandoned.
+export const HEARTBEAT_STALE_MS = 20_000;
+
+// Per-tab (survives a reload of this tab, not a new tab or a browser restart). Identifies the
+// capture this tab owns, so a reload resumes it but a later visit to the same Meet link (recurring
+// meetings reuse the code) never appends to an old transcript.
+const OWNED_CAPTURE_KEY = 'meetanalyze.captureId';
+// Set when the user stops capture by hand, so auto-capture doesn't immediately restart it.
+const autoOffKey = (meetCode: string) => `meetanalyze.autoOff.${meetCode}`;
+
+const session = {
+  get: (key: string) => { try { return sessionStorage.getItem(key); } catch { return null; } },
+  set: (key: string, value: string) => { try { sessionStorage.setItem(key, value); } catch {} },
+  remove: (key: string) => { try { sessionStorage.removeItem(key); } catch {} },
+};
 
 interface BlockState {
   speaker: string;
@@ -28,15 +43,17 @@ export interface CaptionCaptureDeps {
   cleanName: (name: string) => string;
   isInvalidName: (name: string) => boolean;
   getParticipantNames: () => string[];
+  /** Called when a capture finishes (call left, or stopped by hand) so it can be analysed. */
+  onCaptureEnded: (meta: CaptureMeta, transcript: TranscriptTurn[]) => void;
 }
-
-const formatClock = (ms: number) =>
-  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 export function getMeetCode(): string {
   const m = location.pathname.match(/^\/([a-z]{3,4}-[a-z]{3,4}-[a-z]{3,4})/i);
   return m?.[1] ?? '';
 }
+
+const formatClock = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 function getMeetingTitle(meetCode: string): string {
   const el = document.querySelector(MEET_SELECTORS.meetingTitle);
@@ -69,6 +86,7 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
 
   const snapshot = (): CaptureStorage => ({
     isRecording: capturing,
+    captureHeartbeat: Date.now(),
     captionsOn,
     partialTranscript: partial,
     finalTranscripts: finals,
@@ -305,23 +323,33 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
     if (!meta) return;
     const selfName = deps.getSelfName();
     if (selfName && selfName !== 'You') meta.selfName = selfName;
-    const names = new Set(meta.participants);
+    // Re-check stored names too, so junk captured before a filter fix doesn't stick around.
+    const names = new Set(meta.participants.map(deps.cleanName).filter((n) => !deps.isInvalidName(n)));
     if (meta.selfName && meta.selfName !== 'You') names.add(meta.selfName);
     for (const n of deps.getParticipantNames()) names.add(n);
     for (const t of finals) if (t.speaker && t.speaker !== 'Participant' && t.speaker !== 'You') names.add(t.speaker);
-    if (names.size !== meta.participants.length) {
+    if (names.size !== meta.participants.length || [...names].some((n, i) => n !== meta!.participants[i])) {
       meta.participants = Array.from(names);
-      persistSoon();
     }
+    // Also the heartbeat that tells other tabs this capture is alive.
+    if (capturing) persistSoon();
   };
 
   // ---------- public API ----------
 
-  function start(options: { reset?: boolean } = {}) {
+  /**
+   * Start a new capture. Only `resume` (a reload of the tab that owns the capture) continues the
+   * stored transcript; anything else starts empty, so earlier meetings never leak into this one.
+   */
+  function start(options: { resume?: boolean } = {}) {
+    if (capturing) return;
     const meetCode = getMeetCode();
-    if (options.reset || !meta || meta.meetCode !== meetCode) {
+    if (options.resume && meta && meta.meetCode === meetCode) {
+      meta.endedAt = undefined;
+    } else {
       finals = [];
       partial = null;
+      turnCounter = 0;
       meta = {
         meetCode,
         title: getMeetingTitle(meetCode),
@@ -329,9 +357,9 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
         selfName: deps.getSelfName(),
         participants: [],
       };
-    } else {
-      meta.endedAt = undefined;
     }
+    session.set(OWNED_CAPTURE_KEY, String(meta.startedAt));
+    session.remove(autoOffKey(meetCode));
     capturing = true;
     captionsOn = false;
     captureError = null;
@@ -348,7 +376,11 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
     persistNow();
   }
 
-  function stop() {
+  /**
+   * Finish the capture and hand it over for analysis. `manual` = the user pressed Stop, which also
+   * keeps auto-capture from restarting in this call.
+   */
+  function stop(options: { manual?: boolean } = {}) {
     if (!capturing) return;
     commitAll();
     capturing = false;
@@ -363,30 +395,52 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
     if (meta) {
       meta.endedAt = Date.now();
       if (meta.title.startsWith('Meeting ') || meta.title === 'Google Meet call') meta.title = getMeetingTitle(meta.meetCode);
+      if (options.manual) session.set(autoOffKey(meta.meetCode), '1');
     }
+    session.remove(OWNED_CAPTURE_KEY);
     persistNow();
+    if (meta) deps.onCaptureEnded(meta, finals);
   }
 
-  /** Resume after a page reload if a capture for this same meeting was running. */
+  /**
+   * On page load: resume the capture this tab owned before a reload. A capture left "recording"
+   * by a tab that is gone (crash, browser restart) is closed and sent for analysis, never resumed.
+   */
   async function restore() {
     try {
-      const stored = (await browser.storage.local.get(['isRecording', 'finalTranscripts', 'captureMeta'])) as Partial<CaptureStorage>;
+      const stored = (await browser.storage.local.get(['isRecording', 'captureHeartbeat', 'finalTranscripts', 'captureMeta'])) as Partial<CaptureStorage>;
       const storedMeta = stored.captureMeta ?? null;
-      if (storedMeta && storedMeta.meetCode && storedMeta.meetCode === getMeetCode()) {
+      const owned = !!storedMeta && session.get(OWNED_CAPTURE_KEY) === String(storedMeta.startedAt);
+      if (stored.isRecording && storedMeta && owned && storedMeta.meetCode === getMeetCode()) {
         meta = storedMeta;
         finals = Array.isArray(stored.finalTranscripts) ? stored.finalTranscripts : [];
         turnCounter = finals.length;
-        if (stored.isRecording) start();
-      } else if (stored.isRecording) {
-        // A capture was left running for another meeting/tab that is gone; mark it stopped.
-        await browser.storage.local.set({ isRecording: false, partialTranscript: null, captionsOn: false });
+        start({ resume: true });
+        return;
+      }
+      session.remove(OWNED_CAPTURE_KEY);
+      const stale = Date.now() - (stored.captureHeartbeat ?? 0) > HEARTBEAT_STALE_MS;
+      if (stored.isRecording && storedMeta && stale) {
+        const ended = { ...storedMeta, endedAt: storedMeta.endedAt ?? stored.captureHeartbeat ?? Date.now() };
+        await browser.storage.local.set({ isRecording: false, partialTranscript: null, captionsOn: false, captureMeta: ended });
+        deps.onCaptureEnded(ended, Array.isArray(stored.finalTranscripts) ? stored.finalTranscripts : []);
       }
     } catch {
       // storage unavailable
     }
   }
 
-  // Save what we have if the tab is closed mid-capture
+  /** True if another tab is capturing right now (single capture at a time; storage is shared). */
+  async function otherCaptureActive(): Promise<boolean> {
+    if (capturing) return false;
+    const stored = (await browser.storage.local.get(['isRecording', 'captureHeartbeat'])) as Partial<CaptureStorage>;
+    return !!stored.isRecording && Date.now() - (stored.captureHeartbeat ?? 0) <= HEARTBEAT_STALE_MS;
+  }
+
+  const autoCaptureOff = () => session.get(autoOffKey(getMeetCode())) === '1';
+
+  // Save what we have if the tab is closed or reloaded mid-capture. A reload resumes via restore();
+  // a closed tab is detected by the background, which then submits the meeting.
   window.addEventListener('pagehide', () => {
     if (capturing) {
       commitAll();
@@ -394,11 +448,5 @@ export function createCaptionCapture(deps: CaptionCaptureDeps) {
     }
   });
 
-  return {
-    start,
-    stop,
-    restore,
-    isCapturing: () => capturing,
-    getState: snapshot,
-  };
+  return { start, stop, restore, otherCaptureActive, autoCaptureOff, isCapturing: () => capturing };
 }

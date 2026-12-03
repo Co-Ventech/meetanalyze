@@ -1,75 +1,26 @@
-import { useState, useEffect, type FormEvent } from 'react';
-import './App.css';
+import { useState, useEffect } from 'react';
 import { checkLinkConnection } from '../utils/check-google-meet-connection';
+import { toName } from '../utils/participant-names';
 import { useRealtimeTranscription } from './hooks/useRealtimeTranscription';
-import {
-  AuthError,
-  DASHBOARD_URL,
-  clearSession,
-  getSession,
-  login,
-  meetingDashboardUrl,
-  submitMeeting,
-  type AuthSession,
-} from '../common/api';
+import { AUTH_KEY, DASHBOARD_URL, clearSession, getSession, type AuthSession } from '../common/api';
 
-function LoginForm({ onLoggedIn }: { onLoggedIn: (s: AuthSession) => void }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      onLoggedIn(await login(email.trim(), password));
-    } catch (err: any) {
-      setError(err?.message || 'Sign in failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+function SignInPrompt() {
+  // Credentials are only ever entered on the dashboard; it hands the account to the extension.
+  const openLogin = () => browser.tabs.create({ url: `${DASHBOARD_URL}/login` });
   return (
-    <form onSubmit={submit} className="bg-slate-950/70 border border-slate-800 rounded-md p-3 flex flex-col gap-2">
+    <div className="bg-slate-950/70 border border-slate-800 rounded-md p-3 flex flex-col gap-2">
       <p className="text-xs text-slate-300 font-medium">Sign in to save meetings to your dashboard</p>
-      <input
-        type="email"
-        required
-        placeholder="Email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        className="px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-      />
-      <input
-        type="password"
-        required
-        placeholder="Password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        className="px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-      />
-      {error && <p className="text-[11px] text-rose-300">{error}</p>}
-      <div className="flex items-center justify-between gap-2">
-        <a
-          href={`${DASHBOARD_URL}/register`}
-          target="_blank"
-          rel="noreferrer"
-          className="text-[11px] text-slate-400 hover:text-blue-400 underline"
-        >
-          Create an account
-        </a>
-        <button
-          type="submit"
-          disabled={busy}
-          className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-medium rounded cursor-pointer"
-        >
-          {busy ? 'Signing in…' : 'Sign in'}
-        </button>
-      </div>
-    </form>
+      <p className="text-[11px] text-slate-400">
+        You'll sign in on the dashboard, then this extension picks up your account automatically.
+      </p>
+      <button
+        type="button"
+        onClick={openLogin}
+        className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded cursor-pointer"
+      >
+        Sign in
+      </button>
+    </div>
   );
 }
 
@@ -78,8 +29,7 @@ function App() {
   const [isMeetConnected, setIsMeetConnected] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [sessionLoaded, setSessionLoaded] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [insightMessage, setInsightMessage] = useState<{ type: 'success' | 'error'; text: string; url?: string } | null>(null);
+  const [autoCapture, setAutoCapture] = useState(true);
 
   const {
     isRecording,
@@ -90,6 +40,7 @@ function App() {
     captureMeta,
     captureNotice,
     error,
+    submission,
     startRecording,
     stopRecording,
     clearTranscripts,
@@ -112,7 +63,20 @@ function App() {
       setSession(s);
       setSessionLoaded(true);
     });
+    // The dashboard signs the extension in/out while the popup is open.
+    const onStorage = (changes: Record<string, any>, area: string) => {
+      if (area === 'local' && AUTH_KEY in changes) getSession().then(setSession);
+    };
+    browser.storage.onChanged.addListener(onStorage);
+    browser.storage.local.get('autoCapture').then((v) => setAutoCapture(v.autoCapture !== false));
+    return () => browser.storage.onChanged.removeListener(onStorage);
   }, []);
+
+  const toggleAutoCapture = async () => {
+    const next = !autoCapture;
+    setAutoCapture(next);
+    await browser.storage.local.set({ autoCapture: next });
+  };
 
   const openSidePanel = async () => {
     try {
@@ -122,7 +86,7 @@ function App() {
         window.close();
       }
     } catch (err) {
-      console.warn('[MeetAnalyze] Side panel open failed:', err);
+      console.warn('Side panel open failed:', err);
     }
   };
 
@@ -133,54 +97,27 @@ function App() {
     setSession(null);
   };
 
+  // Ending the capture sends it for analysis (via the background). If it already ended, ask the
+  // background to send the stored capture again (e.g. after signing in, or after a failure).
   const handleAnalyze = async () => {
-    if (!session) return;
-    setInsightMessage(null);
-
-    const turns = [...finalTranscripts];
-    if (partialTranscript?.text?.trim()) {
-      const now = Date.now();
-      turns.push({
-        id: `partial_${now}`,
-        speaker: partialTranscript.speaker,
-        isSelf: partialTranscript.isSelf,
-        text: partialTranscript.text,
-        timestamp: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        startMs: now,
-        endMs: now,
-      });
+    if (submission?.url) {
+      openUrl(submission.url);
+      return;
     }
-    if (turns.length === 0) return;
-
-    setIsSubmitting(true);
-    try {
-      if (isRecording) await stopRecording();
-      const result = await submitMeeting(session, captureMeta, turns);
-      const url = meetingDashboardUrl(result.id);
-      if (result.analysisFailed) {
-        setInsightMessage({
-          type: 'error',
-          text: result.message || 'Saved, but the analysis failed. Retry it from the dashboard.',
-          url,
-        });
-      } else {
-        setInsightMessage({ type: 'success', text: 'Meeting analysed. Opening your dashboard…', url });
-        openUrl(url);
-      }
-    } catch (err: any) {
-      if (err instanceof AuthError) setSession(null);
-      setInsightMessage({ type: 'error', text: err?.message || 'Failed to analyse the meeting.' });
-    } finally {
-      setIsSubmitting(false);
-    }
+    if (!session || submission?.status === 'processing') return;
+    if (isRecording) await stopRecording();
+    else await browser.runtime.sendMessage({ type: 'SUBMIT_LAST_CAPTURE' });
   };
 
   const hasTranscript = finalTranscripts.length > 0 || !!partialTranscript?.text;
-  const participants = captureMeta?.participants ?? [];
+  const analysing = submission?.status === 'processing';
+  const selfName = toName(captureMeta?.selfName) ?? toName(session?.user?.name);
+  const participants = captureMeta
+    ? [...new Set([selfName, ...captureMeta.participants.map(toName)].filter((n): n is string => !!n))]
+    : [];
 
   return (
     <div className="w-full max-w-[420px] min-w-[340px] p-4 bg-slate-900 text-white font-sans rounded-lg shadow-xl flex flex-col gap-3 min-h-[490px]">
-      {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-800 pb-3">
         <div>
           <h1 className="text-lg font-bold bg-gradient-to-r from-blue-400 to-indigo-400 bg-clip-text text-transparent">
@@ -204,7 +141,7 @@ function App() {
             className="text-xs px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded transition cursor-pointer"
             title="Dock to Chrome Side Panel (keeps view open during meeting)"
           >
-            📌
+            Dock
           </button>
           <button
             onClick={checkMeet}
@@ -215,9 +152,7 @@ function App() {
           </button>
         </div>
       </div>
-
-      {/* Account */}
-      {sessionLoaded && !session && <LoginForm onLoggedIn={setSession} />}
+      {sessionLoaded && !session && <SignInPrompt />}
       {session && (
         <div className="flex items-center justify-between text-[11px] text-slate-400">
           <span className="truncate">
@@ -228,8 +163,15 @@ function App() {
           </button>
         </div>
       )}
-
-      {/* Capture status */}
+      {session && (
+        <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <span>
+            Capture calls automatically
+            <span className="block text-[10px] text-slate-500">Starts when you join a Meet call; the report is made when you leave.</span>
+          </span>
+          <input type="checkbox" checked={autoCapture} onChange={toggleAutoCapture} className="accent-blue-500 w-4 h-4 cursor-pointer" />
+        </label>
+      )}
       <div className="flex items-center gap-2 text-[11px]">
         <div
           className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded border ${
@@ -240,26 +182,21 @@ function App() {
               : 'bg-slate-950 border-slate-800 text-slate-500'
           }`}
         >
-          <span>💬</span>
           <span>Meet captions: {isRecording ? (captionsOn ? 'Capturing' : 'Waiting…') : 'Off'}</span>
         </div>
         <div
           className="flex items-center justify-center gap-1 py-1 px-2 rounded border bg-slate-950 border-slate-800 text-slate-400 text-[10px]"
           title="Meeting analysis supports English transcripts"
         >
-          <span>🌐</span>
-          <span>EN</span>
+          EN
         </div>
       </div>
 
       {isRecording && captureNotice && (
         <div className="p-2 bg-amber-950/70 border border-amber-700/60 rounded text-[11px] text-amber-200 flex items-start gap-1.5">
-          <span>⚠️</span>
-          <span>{captureNotice}</span>
+          {captureNotice}
         </div>
       )}
-
-      {/* Participants */}
       <div className="bg-slate-950/70 border border-slate-800/80 rounded-md p-2 text-[11px] flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <span className="text-slate-400 font-medium text-[10px] uppercase tracking-wider">
@@ -270,7 +207,7 @@ function App() {
         <div className="flex items-center flex-wrap gap-1.5">
           {participants.length > 0 ? (
             participants.map((name) => {
-              const isSelf = name === captureMeta?.selfName;
+              const isSelf = name === selfName;
               const speaking = partialTranscript?.speaker === name;
               return (
                 <span
@@ -296,8 +233,6 @@ function App() {
           )}
         </div>
       </div>
-
-      {/* Controls */}
       <div className="flex items-center gap-2">
         {!isRecording ? (
           <button
@@ -336,49 +271,28 @@ function App() {
           Clear
         </button>
       </div>
-
-      {/* Analyse & open dashboard */}
       <button
         onClick={handleAnalyze}
-        disabled={!session || isSubmitting || !hasTranscript}
+        disabled={!submission?.url && (!session || analysing || !hasTranscript)}
         className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium text-xs rounded-md transition-all flex items-center justify-center gap-1.5 shadow cursor-pointer"
-        title={session ? 'Analyse the meeting and open the results dashboard' : 'Sign in first'}
+        title={session ? 'End the capture now and open the meeting report' : 'Sign in first'}
       >
-        {isSubmitting ? (
+        {analysing ? (
           <>
             <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             <span>Analysing meeting…</span>
           </>
+        ) : submission?.url ? (
+          'Open Meeting Report'
+        ) : isRecording ? (
+          'End Capture & Show Report'
         ) : (
-          <>
-            <span>📊</span>
-            <span>Show Meeting Insight</span>
-          </>
+          'Show Meeting Report'
         )}
       </button>
 
-      {insightMessage && (
-        <div
-          className={`p-2 rounded text-xs flex items-center justify-between gap-1.5 ${
-            insightMessage.type === 'success'
-              ? 'bg-emerald-950/80 border border-emerald-700/80 text-emerald-200'
-              : 'bg-rose-950/80 border border-rose-800/80 text-rose-200'
-          }`}
-        >
-          <span>
-            {insightMessage.type === 'success' ? '✅' : '⚠️'} {insightMessage.text}
-          </span>
-          <div className="flex items-center gap-1 shrink-0">
-            {insightMessage.url && (
-              <button onClick={() => openUrl(insightMessage.url!)} className="underline text-[11px] cursor-pointer">
-                Open
-              </button>
-            )}
-            <button onClick={() => setInsightMessage(null)} className="text-[10px] text-slate-400 hover:text-white px-1 cursor-pointer">
-              ✕
-            </button>
-          </div>
-        </div>
+      {submission?.message && submission.status !== 'ready' && (
+        <div className="p-2 rounded text-xs bg-rose-950/80 border border-rose-800/80 text-rose-200">{submission.message}</div>
       )}
 
       {error && (
@@ -386,13 +300,11 @@ function App() {
           <strong>Error:</strong> {error}
         </div>
       )}
-
-      {/* Live transcript */}
       <div className="flex-1 bg-slate-950/90 border border-slate-800 rounded-md p-3 overflow-y-auto max-h-[260px] flex flex-col gap-2.5 select-text text-xs leading-relaxed">
         {!hasTranscript && (
           <div className="m-auto text-center text-slate-500 text-xs py-8">
-            Join your Google Meet call and click <strong>Start Capturing Transcript</strong>. MeetAnalyze turns on Meet's
-            captions and records who said what.
+            Join your Google Meet call. MeetAnalyze turns on Meet's captions and records who said what
+            {autoCapture && session ? ' automatically' : <> once you click <strong>Start Capturing Transcript</strong></>}.
           </div>
         )}
 

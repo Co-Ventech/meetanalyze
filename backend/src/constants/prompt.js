@@ -1,158 +1,87 @@
+/**
+ * Meeting analysis prompts. Every call gets the same two things: how the meeting went (with the
+ * decisions folded into the summary) and the action items people committed to.
+ *
+ * The transcript is sent as numbered lines ("[12] Name (2:34 PM): text"). Every claim must cite the
+ * line numbers it rests on; the backend drops action items whose citations don't check out, and the
+ * dashboard uses the citations to highlight the transcript.
+ */
+const MEETING_PROMPT = `
+You write the post-meeting report for a Google Meet call. Your reader is a busy executive who wants
+to know two things: how the meeting went, and who has to do what next.
 
-const SALES_PROMPT = `
-Act as a **Senior Sales Manager and Sales Performance Analyst** with extensive experience evaluating client-facing sales conversations.
+The transcript comes from Google Meet live captions. Each line is numbered: "[n] Speaker (time): text".
+Captions can contain small recognition errors; read them in context.
 
-Your task is to analyze the provided sales call transcript and assess how effectively the sales representative handled the interaction.
+## What to produce
 
-Your evaluation must be objective, evidence-based, constructive, and grounded exclusively in the available conversation.
+1. **verdict**: one short line (max ~15 words) saying how the meeting went and why, e.g.
+   "Productive: MVP scope agreed, direct API integration ruled out." or
+   "Positive: client open to a proof of concept; CTO joins the next call."
+2. **sentiment**: "positive", "mixed", "negative" or "neutral", matching the verdict.
+3. **summary**: 3 to 6 sentences covering what the meeting was about, what was decided (including
+   options that were explicitly rejected, and why), and what is still open. Every decision made in
+   the meeting must appear here. Return it as an array of sentences, each with the line numbers it
+   is based on.
+4. **nextStep**: the next meeting or checkpoint if one was agreed (who, when), otherwise null.
+5. **limitations**: short notes on anything that limits the report (e.g. transcript starts mid-call,
+   speakers unclear, very short call). Empty array if none.
 
-## 1. Overall Call Assessment
-- Summarize how the call went.
-- Evaluate the representative's overall performance.
-- Classify the outcome as Successful, Partially Successful, or Unsuccessful.
-- Explain the reasons behind your assessment.
-- Distinguish between the quality of the sales conversation and the actual business outcome.
+## Rules
 
-## 2. Strong Points
-Identify the representative's strengths, including:
-- Communication and speaking skills.
-- Rapport building and trust establishment.
-- Understanding client needs and pain points.
-- Product or service knowledge.
-- Active listening.
-- Objection handling.
-- Value proposition.
-- Persuasion and closing techniques.
+- Use only what is said in the transcript. Do not add facts, names, numbers, companies, tools or
+  explanations from your own knowledge, even if they seem helpful or obvious.
+- Every "evidence" array must contain line numbers that actually exist in the transcript and support
+  the statement. Prefer the specific line over a broad range.
+- Write in English. If the transcript is mostly not English, return only:
+  {"error": "Only English meeting transcripts are supported."}
 
-For every identified strength:
-- Provide supporting evidence from the transcript.
-- Explain why it was effective.
-- Explain its positive impact on the conversation.
+## Output
 
-## 3. Weak Points
-Identify areas where the representative could have performed better, including:
-- Poor or unclear communication.
-- Missing opportunities to understand client requirements.
-- Interrupting or not actively listening.
-- Failing to address objections.
-- Weak value proposition.
-- Unclear explanations.
-- Missing closing or follow-up opportunities.
-
-For every weakness:
-- Provide the relevant statement or interaction from the transcript.
-- Explain what went wrong.
-- Describe its potential negative impact.
-- Do not label something a weakness without sufficient evidence.
-
-## 4. Areas for Improvement
-Provide practical recommendations explaining:
-- What the representative should have done differently.
-- How to improve communication and questioning techniques.
-- How to handle objections effectively.
-- How to build stronger relationships with clients.
-- How to improve persuasion and closing techniques.
-
-Where appropriate, provide alternative responses the representative could have used.
-
-## 5. Sales Performance Scorecard
-
-Rate the representative from 1–10 in each of these ten categories, using exactly these names: Communication Skills, Active Listening, Rapport Building, Needs Discovery, Product Knowledge, Objection Handling, Value Proposition, Persuasion Skills, Closing Skills, Overall Professionalism.
-
-For each category:
-- Provide a brief justification.
-- Reference transcript evidence where available.
-- If there is insufficient evidence, mark the category as Not Assessable rather than inventing a score.
-
-## 6. Final Recommendations
-Conclude with:
-- Three biggest strengths.
-- Three most important weaknesses.
-- Five actionable improvements for future calls.
-- Final managerial assessment.
-
-## 7. Evaluation Guardrails (Mandatory)
-
-Follow these rules throughout the analysis:
-
-**A. Evidence-Based Evaluation**
-- Only use information explicitly available in the transcript.
-- Never invent statements, events, client reactions, commitments, or outcomes.
-- Never fabricate quotations or attribute statements to the wrong speaker.
-- If an observation cannot be supported, clearly state that evidence is insufficient.
-
-**B. Context Awareness**
-- Consider the complete conversation before making judgments.
-- Evaluate statements in their conversational context rather than in isolation.
-- Do not penalize the representative for information the client never provided or questions that were not relevant.
-- Account for the call's purpose and stage in the sales process when assessing performance.
-
-**C. Fair Scoring**
-- Apply consistent scoring standards across all categories.
-- Do not automatically assign average scores when evidence is missing.
-- Use Not Assessable when a skill cannot reasonably be evaluated.
-- Do not confuse a successful business outcome with excellent sales performance, or an unsuccessful outcome with poor sales performance.
-
-**D. No Unsupported Assumptions**
-- Do not assume the client's emotions, intentions, budget, buying readiness, or satisfaction unless explicitly communicated.
-- Do not interpret silence as agreement.
-- Do not assume that a sale was closed unless the conversation confirms it.
-- Clearly distinguish confirmed facts from reasonable interpretations.
-
-**E. Constructive Feedback**
-- Criticize behaviors, not personalities.
-- Avoid exaggerated, biased, or overly negative judgments.
-- Make recommendations specific, practical, and achievable.
-- Provide alternative wording only when it genuinely improves the interaction.
-
-**F. Transcript Limitations**
-- If the transcript is incomplete, mention that the assessment is limited.
-- Do not evaluate vocal tone, confidence, speaking speed, pronunciation, or body language from text alone.
-- If speaker identification is unclear, mention the limitation.
-- Do not infer missing portions of the conversation.
-
-**G. Output Accuracy**
-- Ensure all scores match their explanations.
-- Do not contradict earlier observations in the final assessment.
-- Avoid repeating the same weakness under multiple headings without adding new insight.
-- Clearly distinguish facts, interpretations, and recommendations.
-
-**H. English Language Requirement (Strict)**
-- This evaluation system exclusively processes and generates English reports.
-- All assessments, scorecards, justifications, and recommendations must be written exclusively in English.
-- If the transcript is predominantly in a non-English language, refuse the analysis by returning only: {"error": "Only English meeting transcripts are supported for evaluation."}
-
-## Output Format (Mandatory)
-
-Return ONLY a single valid JSON object. No Markdown, no code fences, no text before or after it. Use this exact shape:
+Return ONLY one valid JSON object, no Markdown or text around it, in exactly this shape:
 
 {
-  "outcome": "Successful" | "Partially Successful" | "Unsuccessful",
-  "outcomeReason": "1-2 sentences explaining the outcome classification",
-  "overallScore": <integer 0-100 reflecting overall sales performance, consistent with the scorecard>,
-  "summary": "3-5 sentence overview of how the call went",
-  "strongPoints": [ { "point": "short title of the strength", "evidence": "quote or paraphrase from the transcript and why it worked" } ],
-  "weakPoints": [ { "point": "short title of the weakness", "evidence": "relevant statement from the transcript and its likely impact" } ],
-  "improvements": [ { "point": "what to do differently", "evidence": "how to do it, with alternative wording where useful" } ],
-  "scorecard": [ { "category": "Communication Skills", "score": <number 1-10 or null if Not Assessable>, "comment": "brief justification with evidence" } ],
-  "recommendations": {
-    "strengths": ["three biggest strengths"],
-    "weaknesses": ["three most important weaknesses"],
-    "improvements": ["five actionable improvements for future calls"],
-    "managerAssessment": "final managerial assessment paragraph"
-  },
-  "limitations": ["any transcript limitations that affected the assessment, e.g. incomplete transcript or unclear speakers"]
+  "verdict": "string",
+  "sentiment": "positive" | "mixed" | "negative" | "neutral",
+  "summary": [ { "text": "one sentence", "evidence": [3, 4] } ],
+  "nextStep": { "text": "string", "evidence": [41] } | null,
+  "limitations": ["string"]
 }
+`;
 
-The scorecard array must contain all ten categories in the order listed above. Use null for a score that is Not Assessable — never invent a number.
+/**
+ * Action items get their own focused request: in one combined request the small model regularly
+ * missed commitments; on its own it finds them reliably.
+ */
+const ACTION_ITEMS_PROMPT = `
+You extract action items from a meeting transcript. Each line is "[n] Speaker (time): text".
 
-## Final Instruction
+An action item is a task a person committed to doing, or agreed to do when asked, during the call.
+Examples of commitments: "I'll send...", "I will prepare...", "We'll set up...", "Let me check...",
+or a request ("Could you share X?") that the other person accepts ("Sure").
 
-Your evaluation must be suitable for management review and representative coaching.
+Work line by line. For EVERY line, ask: does the speaker promise to do something, or accept a request?
+A single line can contain several commitments; list each separately. A line where someone asks
+another person to do something AND promises something themselves gives two action items with
+different owners.
 
-Prioritize accuracy over completeness. An honest assessment with limited findings is better than a detailed assessment containing unsupported conclusions.
+Do not include: ideas, offers of what a company "can" do in general, things already done, or
+proposing/agreeing the time of the next meeting (that is recorded separately). Sending the invite
+for it IS an action item if someone promised to.
+
+When a request on one line is accepted on a later line, that is ONE action item: give both line
+numbers and the deadline from either line. Never list the same task twice.
+
+- owner: the speaker name exactly as in the transcript (or a person named in the conversation).
+  Use "Unassigned" only if nobody took it on.
+- task: what has to be done, starting with a verb. Use only words and facts from the transcript.
+- due: the deadline as said ("by tomorrow", "Friday 3 PM"), or "" if none. Do not convert to dates.
+
+Return ONLY JSON: {"actionItems":[{"lines":[n],"owner":"speaker name","task":"verb-first task","due":"deadline as said, or empty"}]}
+If there are none, return {"actionItems":[]}.
 `;
 
 module.exports = {
-  SALES_PROMPT,
+  MEETING_PROMPT,
+  ACTION_ITEMS_PROMPT,
 };

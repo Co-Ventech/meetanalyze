@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { Outcome } from '../lib/api';
-import { OUTCOME_STATUS } from '../lib/format';
+import type { Sentiment } from '../lib/api';
+import { SENTIMENT_STATUS } from '../lib/format';
 import { useAuth } from '../lib/auth';
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -36,24 +36,25 @@ export function Layout({ children }: { children: ReactNode }) {
   );
 }
 
-export function OutcomeBadge({ outcome, size = 'md' }: { outcome: Outcome | null; size?: 'sm' | 'md' }) {
-  if (!outcome) return <span className="text-ink-3 text-sm">—</span>;
-  const { role, icon } = OUTCOME_STATUS[outcome];
+export function SentimentBadge({ sentiment, size = 'md' }: { sentiment: Sentiment | null; size?: 'sm' | 'md' }) {
+  if (!sentiment) return <span className="text-ink-3 text-sm">—</span>;
+  const { role, icon, label } = SENTIMENT_STATUS[sentiment];
+  const color = role === 'neutral' ? 'var(--text-muted)' : `var(--${role})`;
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border font-medium text-ink ${
         size === 'sm' ? 'text-xs px-2 py-0.5' : 'text-sm px-3 py-1'
       }`}
-      style={{ borderColor: `var(--${role})`, background: `color-mix(in oklab, var(--${role}) 14%, transparent)` }}
+      style={{ borderColor: color, background: `color-mix(in oklab, ${color} 14%, transparent)` }}
     >
       <span
         aria-hidden
         className="inline-flex items-center justify-center rounded-full text-[10px] leading-none w-4 h-4 text-white"
-        style={{ background: `var(--${role})` }}
+        style={{ background: color }}
       >
         {icon}
       </span>
-      {outcome}
+      {label}
     </span>
   );
 }

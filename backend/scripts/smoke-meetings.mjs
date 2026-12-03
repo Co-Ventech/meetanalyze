@@ -64,9 +64,12 @@ const id = created.data?.data?.id;
 const detail = await call(`/meetings/${id}`, { token: a });
 const ins = detail.data?.data?.insight;
 check('owner can read meeting', detail.status === 200, `HTTP ${detail.status}`);
-check('insight has outcome, score, summary', !!ins?.outcome && typeof ins?.overallScore === 'number' && !!ins?.summary,
-  `outcome=${ins?.outcome} score=${ins?.overallScore} model=${detail.data?.data?.model}`);
-check('scorecard has 10 categories', ins?.scorecard?.length === 10, `got ${ins?.scorecard?.length}`);
+check('report has verdict, sentiment and summary', ins?.version === 2 && !!ins?.verdict && !!ins?.sentiment && ins?.summary?.length > 0,
+  `verdict=${ins?.verdict} model=${detail.data?.data?.model}`);
+const turnIds = new Set(transcript.map((t) => t.id));
+check('pilot details action item found and cites real lines',
+  ins?.actionItems?.some((a) => /sara/i.test(a.owner) && /pilot|details/i.test(a.task) && a.evidence.length && a.evidence.every((id) => turnIds.has(id))),
+  JSON.stringify(ins?.actionItems?.map((a) => [a.owner, a.task, a.evidence])));
 check('speaker stats computed', detail.data?.data?.speakerStats?.length === 2,
   JSON.stringify(detail.data?.data?.speakerStats?.map((s) => [s.speaker, s.talkShare])));
 
