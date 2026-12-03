@@ -9,6 +9,35 @@ const formatTranscript = (turns) =>
         .map((t) => `${t.speaker || 'Speaker'}${t.timestamp ? ` [${t.timestamp}]` : ''}: ${t.text.trim()}`)
         .join('\n\n');
 
+/**
+ * Transcript for the LLM as numbered lines ("[n] Name (time): text") plus the turn id behind each
+ * line number, so the model's citations can be mapped back to transcript turns.
+ */
+const numberTranscript = (turns) => {
+    const spoken = spokenTurns(turns);
+    const lineToTurnId = new Map();
+    const lines = []; // { line, id, speaker, text } in transcript order
+    const text = spoken
+        .map((t, i) => {
+            lineToTurnId.set(i + 1, t.id);
+            lines.push({ line: i + 1, id: t.id, speaker: t.speaker || '', text: t.text.trim() });
+            return `[${i + 1}] ${t.speaker || 'Speaker'}${t.timestamp ? ` (${t.timestamp})` : ''}: ${t.text.trim()}`;
+        })
+        .join('\n');
+    return { text, lineToTurnId, lines };
+};
+
+/** Give every turn a unique id (older captures could repeat or omit them); evidence links rely on it. */
+const ensureTurnIds = (turns) => {
+    const seen = new Set();
+    return (turns || []).map((t, i) => {
+        let id = t.id && !seen.has(t.id) ? t.id : `turn_${i}`;
+        while (seen.has(id)) id = `${id}_`;
+        seen.add(id);
+        return id === t.id ? t : { ...t, id };
+    });
+};
+
 const isMostlyNonEnglish = (text) => {
     const nonLatin = (text.match(NON_LATIN) || []).length;
     const latin = (text.match(/[a-zA-Z]/g) || []).length;
@@ -41,4 +70,4 @@ const computeSpeakerStats = (turns) => {
         .sort((a, b) => b.talkMs - a.talkMs);
 };
 
-module.exports = { formatTranscript, isMostlyNonEnglish, computeSpeakerStats, spokenTurns };
+module.exports = { formatTranscript, numberTranscript, ensureTurnIds, isMostlyNonEnglish, computeSpeakerStats, spokenTurns };

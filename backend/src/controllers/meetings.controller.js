@@ -1,6 +1,6 @@
 const Meeting = require('../models/meeting');
-const { generateSalesCallInsight } = require('../services/assembly.service');
-const { formatTranscript, isMostlyNonEnglish, computeSpeakerStats, spokenTurns } = require('../utils/transcript');
+const { generateMeetingInsight } = require('../services/assembly.service');
+const { formatTranscript, isMostlyNonEnglish, computeSpeakerStats, spokenTurns, ensureTurnIds } = require('../utils/transcript');
 
 const LIST_ATTRIBUTES = ['meeting_id', 'title', 'meet_code', 'started_at', 'ended_at', 'duration_ms', 'participants', 'status', 'insight', 'createdAt'];
 
@@ -13,8 +13,10 @@ const toListItem = (m) => ({
     durationMs: m.duration_ms,
     participants: m.participants || [],
     status: m.status,
-    outcome: m.insight?.outcome || null,
-    overallScore: m.insight?.overallScore ?? null,
+    // Reports from before the general-meeting format (sales scorecard) have no verdict.
+    verdict: m.insight?.verdict || null,
+    sentiment: m.insight?.sentiment || null,
+    actionItemCount: Array.isArray(m.insight?.actionItems) ? m.insight.actionItems.length : null,
     createdAt: m.createdAt,
 });
 
@@ -30,7 +32,10 @@ const toDetail = (m) => ({
 const analyze = async (meeting) => {
     try {
         await meeting.update({ status: 'processing', error: null });
-        const { model, insight } = await generateSalesCallInsight(formatTranscript(meeting.transcript));
+        const transcript = ensureTurnIds(meeting.transcript);
+        const { model, insight } = await generateMeetingInsight(transcript);
+        // Older rows may have had missing or repeated turn ids; store the fixed ones the evidence points at.
+        if (transcript.some((t, i) => t !== meeting.transcript[i])) await meeting.update({ transcript });
         await meeting.update({ insight, model, status: 'ready' });
         return true;
     } catch (e) {
@@ -41,7 +46,8 @@ const analyze = async (meeting) => {
 };
 
 const createMeetingController = async (req, res) => {
-    const { meetCode, title, startedAt, endedAt, participants, transcript } = req.body;
+    const { meetCode, title, startedAt, endedAt, participants } = req.body;
+    const transcript = ensureTurnIds(req.body.transcript);
 
     const transcriptText = formatTranscript(transcript);
     if (transcriptText.trim().length < 5) {

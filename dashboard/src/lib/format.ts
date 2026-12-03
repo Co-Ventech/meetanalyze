@@ -1,4 +1,4 @@
-import type { Outcome } from './api';
+import type { Sentiment } from './api';
 
 export function formatDuration(ms: number | null | undefined): string {
   if (!ms || ms < 0) return '—';
@@ -32,20 +32,12 @@ export function formatTalk(ms: number): string {
   return `${m}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
-/** Outcome → status role. Status colours always ship with an icon and a label. */
-export const OUTCOME_STATUS: Record<Outcome, { role: 'good' | 'warning' | 'critical'; icon: string }> = {
-  Successful: { role: 'good', icon: '✓' },
-  'Partially Successful': { role: 'warning', icon: '◐' },
-  Unsuccessful: { role: 'critical', icon: '✕' },
+/** Meeting sentiment → status role. Status colours always ship with an icon and a label. */
+export const SENTIMENT_STATUS: Record<Sentiment, { role: 'good' | 'warning' | 'critical' | 'neutral'; icon: string; label: string }> = {
+  positive: { role: 'good', icon: '✓', label: 'Positive' },
+  mixed: { role: 'warning', icon: '◐', label: 'Mixed' },
+  negative: { role: 'critical', icon: '✕', label: 'Negative' },
+  neutral: { role: 'neutral', icon: '•', label: 'Neutral' },
 };
-
-/** Score band for the 0–100 overall score. */
-export function scoreBand(score: number | null): { label: string; role: 'good' | 'warning' | 'serious' | 'critical' } | null {
-  if (score === null || score === undefined) return null;
-  if (score >= 75) return { label: 'Strong', role: 'good' };
-  if (score >= 60) return { label: 'Solid', role: 'warning' };
-  if (score >= 40) return { label: 'Needs work', role: 'serious' };
-  return { label: 'Weak', role: 'critical' };
-}
 
 export const SERIES = Array.from({ length: 8 }, (_, i) => `var(--series-${i + 1})`);

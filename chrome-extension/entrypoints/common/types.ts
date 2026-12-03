@@ -28,9 +28,20 @@ export interface CaptureMeta {
 /** State the content script persists in chrome.storage.local under these keys. */
 export interface CaptureStorage {
   isRecording: boolean;
+  captureHeartbeat: number; // epoch ms, refreshed by the capturing tab
+
   captionsOn: boolean;
   partialTranscript: PartialTranscriptState | null;
   finalTranscripts: TranscriptTurn[];
   captureMeta: CaptureMeta | null;
   captureError: string | null;
+}
+
+/** Result of sending a captured meeting to the backend, keyed to the capture by `startedAt`. */
+export interface MeetingSubmission {
+  startedAt: number;
+  status: 'processing' | 'ready' | 'failed' | 'signed_out';
+  meetingId?: string;
+  url?: string;
+  message?: string;
 }

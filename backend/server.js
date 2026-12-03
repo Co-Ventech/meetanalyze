@@ -6,11 +6,13 @@ const fastify = require('fastify')({
 const cors = require('@fastify/cors')
 const {routes} = require('./src/routes/main.routes')
 const dotenv = require('dotenv')
-const { syncModels } = require('./src/utils/sync-models')
+const { syncModels } = require('./src/utils/sync-models');
+const { ALLOWED_ORIGINS } = require('./src/constants/allowed-origins');
 dotenv.config()
 
 fastify.register(cors, {
-    origin: "*",
+    // origin: "*",
+    origin: ALLOWED_ORIGINS,
     methods: ['GET', 'POST', 'PUT', 'DELETE']
 })
 
