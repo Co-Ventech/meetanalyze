@@ -28,6 +28,8 @@ export interface CaptureMeta {
 /** State the content script persists in chrome.storage.local under these keys. */
 export interface CaptureStorage {
   isRecording: boolean;
+  captureHeartbeat: number; // epoch ms, refreshed by the capturing tab
+
   captionsOn: boolean;
   partialTranscript: PartialTranscriptState | null;
   finalTranscripts: TranscriptTurn[];

@@ -3,7 +3,7 @@ import { toName } from '../utils/participant-names';
 
 const env = (import.meta as any).env ?? {};
 
-export const API_BASE_URL: string = (env.VITE_API_BASE_URL || 'http://localhost:5000').replace(/\/+$/, '');
+export const API_BASE_URL: string = (env.VITE_API_BASE_URL || 'http://localhost:2000').replace(/\/+$/, '');
 export const DASHBOARD_URL: string = (env.VITE_DASHBOARD_URL || 'http://localhost:5173').replace(/\/+$/, '');
 
 export interface AuthSession {

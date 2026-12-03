@@ -2,16 +2,7 @@ import { useState, useEffect, type FormEvent } from 'react';
 import { checkLinkConnection } from '../utils/check-google-meet-connection';
 import { toName } from '../utils/participant-names';
 import { useRealtimeTranscription } from './hooks/useRealtimeTranscription';
-import {
-  AuthError,
-  DASHBOARD_URL,
-  clearSession,
-  getSession,
-  login,
-  meetingDashboardUrl,
-  submitMeeting,
-  type AuthSession,
-} from '../common/api';
+import { DASHBOARD_URL, clearSession, getSession, login, type AuthSession } from '../common/api';
 
 function LoginForm({ onLoggedIn }: { onLoggedIn: (s: AuthSession) => void }) {
   const [email, setEmail] = useState('');
@@ -82,8 +73,7 @@ function App() {
   const [isMeetConnected, setIsMeetConnected] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [sessionLoaded, setSessionLoaded] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [insightMessage, setInsightMessage] = useState<{ type: 'success' | 'error'; text: string; url?: string } | null>(null);
+  const [autoCapture, setAutoCapture] = useState(true);
 
   const {
     isRecording,
@@ -117,7 +107,14 @@ function App() {
       setSession(s);
       setSessionLoaded(true);
     });
+    browser.storage.local.get('autoCapture').then((v) => setAutoCapture(v.autoCapture !== false));
   }, []);
+
+  const toggleAutoCapture = async () => {
+    const next = !autoCapture;
+    setAutoCapture(next);
+    await browser.storage.local.set({ autoCapture: next });
+  };
 
   const openSidePanel = async () => {
     try {
@@ -138,65 +135,20 @@ function App() {
     setSession(null);
   };
 
+  // Ending the capture sends it for analysis (via the background). If it already ended, ask the
+  // background to send the stored capture again (e.g. after signing in, or after a failure).
   const handleAnalyze = async () => {
     if (submission?.url) {
       openUrl(submission.url);
       return;
     }
     if (!session || submission?.status === 'processing') return;
-    setInsightMessage(null);
-
-    const turns = [...finalTranscripts];
-    if (partialTranscript?.text?.trim()) {
-      const now = Date.now();
-      turns.push({
-        id: `partial_${now}`,
-        speaker: partialTranscript.speaker,
-        isSelf: partialTranscript.isSelf,
-        text: partialTranscript.text,
-        timestamp: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        startMs: now,
-        endMs: now,
-      });
-    }
-    if (turns.length === 0) return;
-
-    setIsSubmitting(true);
-    try {
-      if (isRecording) await stopRecording();
-      const result = await submitMeeting(session, captureMeta, turns);
-      const url = meetingDashboardUrl(result.id);
-      if (captureMeta) {
-        await browser.storage.local.set({
-          lastSubmission: {
-            startedAt: captureMeta.startedAt,
-            status: result.analysisFailed ? 'failed' : 'ready',
-            meetingId: result.id,
-            url,
-            message: result.message,
-          },
-        });
-      }
-      if (result.analysisFailed) {
-        setInsightMessage({
-          type: 'error',
-          text: result.message || 'Saved, but the analysis failed. Retry it from the dashboard.',
-          url,
-        });
-      } else {
-        setInsightMessage({ type: 'success', text: 'Meeting analysed. Opening your dashboard…', url });
-        openUrl(url);
-      }
-    } catch (err: any) {
-      if (err instanceof AuthError) setSession(null);
-      setInsightMessage({ type: 'error', text: err?.message || 'Failed to analyse the meeting.' });
-    } finally {
-      setIsSubmitting(false);
-    }
+    if (isRecording) await stopRecording();
+    else await browser.runtime.sendMessage({ type: 'SUBMIT_LAST_CAPTURE' });
   };
 
   const hasTranscript = finalTranscripts.length > 0 || !!partialTranscript?.text;
-  const analysingInBackground = submission?.status === 'processing';
+  const analysing = submission?.status === 'processing';
   const selfName = toName(captureMeta?.selfName) ?? toName(session?.user?.name);
   const participants = captureMeta
     ? [...new Set([selfName, ...captureMeta.participants.map(toName)].filter((n): n is string => !!n))]
@@ -248,6 +200,15 @@ function App() {
             Sign out
           </button>
         </div>
+      )}
+      {session && (
+        <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <span>
+            Capture calls automatically
+            <span className="block text-[10px] text-slate-500">Starts when you join a Meet call; the report is made when you leave.</span>
+          </span>
+          <input type="checkbox" checked={autoCapture} onChange={toggleAutoCapture} className="accent-blue-500 w-4 h-4 cursor-pointer" />
+        </label>
       )}
       <div className="flex items-center gap-2 text-[11px]">
         <div
@@ -350,46 +311,26 @@ function App() {
       </div>
       <button
         onClick={handleAnalyze}
-        disabled={!submission?.url && (!session || isSubmitting || analysingInBackground || !hasTranscript)}
+        disabled={!submission?.url && (!session || analysing || !hasTranscript)}
         className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium text-xs rounded-md transition-all flex items-center justify-center gap-1.5 shadow cursor-pointer"
-        title={session ? 'Analyse the meeting and open the results dashboard' : 'Sign in first'}
+        title={session ? 'End the capture now and open the meeting report' : 'Sign in first'}
       >
-        {isSubmitting || analysingInBackground ? (
+        {analysing ? (
           <>
             <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             <span>Analysing meeting…</span>
           </>
         ) : submission?.url ? (
-          'Open Meeting Insight'
+          'Open Meeting Report'
+        ) : isRecording ? (
+          'End Capture & Show Report'
         ) : (
-          'Show Meeting Insight'
+          'Show Meeting Report'
         )}
       </button>
 
-      {!insightMessage && submission?.message && submission.status !== 'ready' && (
+      {submission?.message && submission.status !== 'ready' && (
         <div className="p-2 rounded text-xs bg-rose-950/80 border border-rose-800/80 text-rose-200">{submission.message}</div>
-      )}
-
-      {insightMessage && (
-        <div
-          className={`p-2 rounded text-xs flex items-center justify-between gap-1.5 ${
-            insightMessage.type === 'success'
-              ? 'bg-emerald-950/80 border border-emerald-700/80 text-emerald-200'
-              : 'bg-rose-950/80 border border-rose-800/80 text-rose-200'
-          }`}
-        >
-          <span>{insightMessage.text}</span>
-          <div className="flex items-center gap-1 shrink-0">
-            {insightMessage.url && (
-              <button onClick={() => openUrl(insightMessage.url!)} className="underline text-[11px] cursor-pointer">
-                Open
-              </button>
-            )}
-            <button onClick={() => setInsightMessage(null)} className="text-[10px] text-slate-400 hover:text-white px-1 cursor-pointer">
-              ✕
-            </button>
-          </div>
-        </div>
       )}
 
       {error && (
@@ -400,8 +341,8 @@ function App() {
       <div className="flex-1 bg-slate-950/90 border border-slate-800 rounded-md p-3 overflow-y-auto max-h-[260px] flex flex-col gap-2.5 select-text text-xs leading-relaxed">
         {!hasTranscript && (
           <div className="m-auto text-center text-slate-500 text-xs py-8">
-            Join your Google Meet call and click <strong>Start Capturing Transcript</strong>. MeetAnalyze turns on Meet's
-            captions and records who said what.
+            Join your Google Meet call. MeetAnalyze turns on Meet's captions and records who said what
+            {autoCapture && session ? ' automatically' : <> once you click <strong>Start Capturing Transcript</strong></>}.
           </div>
         )}
 

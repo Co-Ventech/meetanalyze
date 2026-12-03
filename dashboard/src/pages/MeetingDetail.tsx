@@ -1,34 +1,33 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { deleteMeeting, getMeeting, retryMeeting, type EvidencePoint, type MeetingDetail } from '../lib/api';
+import {
+  deleteMeeting,
+  getMeeting,
+  isCurrentInsight,
+  retryMeeting,
+  type CitedText,
+  type MeetingDetail,
+  type TranscriptTurn,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDateTime, formatDuration } from '../lib/format';
-import { Button, ErrorBox, Layout, OutcomeBadge, Section, Spinner, StatTile } from '../components/ui';
-import { ScoreHero, ScorecardBars, TalkTime } from '../components/charts';
+import { Button, ErrorBox, Layout, Section, SentimentBadge, Spinner } from '../components/ui';
+import { TalkTime } from '../components/charts';
 
-function PointList({ items, role }: { items: EvidencePoint[]; role: 'good' | 'critical' | 'accent' }) {
-  if (!items.length) return <p className="text-sm text-ink-3">Nothing noted.</p>;
-  const color = role === 'accent' ? 'var(--accent)' : `var(--${role})`;
+/** Small link to the transcript lines a statement is based on, labelled with the first line's time. */
+function SourceLink({ evidence, turns, onShow }: { evidence: string[]; turns: Map<string, TranscriptTurn>; onShow: (ids: string[]) => void }) {
+  const cited = evidence.map((id) => turns.get(id)).filter((t): t is TranscriptTurn => !!t);
+  if (!cited.length) return null;
+  const label = cited[0]!.timestamp || 'source';
   return (
-    <ul className="flex flex-col gap-3">
-      {items.map((p, i) => (
-        <li key={i} className="pl-3 border-l-2" style={{ borderColor: color }}>
-          <div className="text-sm font-medium text-ink">{p.point}</div>
-          {p.evidence && <div className="text-sm text-ink-2 mt-0.5">{p.evidence}</div>}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Bullets({ items }: { items: string[] }) {
-  if (!items.length) return <p className="text-sm text-ink-3">—</p>;
-  return (
-    <ul className="list-disc pl-5 flex flex-col gap-1 text-sm text-ink-2 marker:text-ink-3">
-      {items.map((t, i) => (
-        <li key={i}>{t}</li>
-      ))}
-    </ul>
+    <button
+      onClick={() => onShow(cited.map((t) => t.id))}
+      className="inline-flex items-center gap-1 align-baseline ml-1.5 px-1.5 py-px rounded text-[11px] font-medium tabular text-accent bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--accent)_20%,transparent)] cursor-pointer whitespace-nowrap"
+      title={`Show ${cited.length === 1 ? 'the line' : `the ${cited.length} lines`} this is based on`}
+    >
+      {label}
+      {cited.length > 1 && <span className="text-ink-3">+{cited.length - 1}</span>}
+    </button>
   );
 }
 
@@ -40,11 +39,18 @@ export function MeetingDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [highlight, setHighlight] = useState<string[]>([]);
 
   useEffect(() => {
     setError(null);
     withToken((t) => getMeeting(t, id)).then(setMeeting).catch((e) => setError(e.message));
   }, [id, withToken]);
+
+  // Scroll the first highlighted line into view once the transcript has rendered.
+  useEffect(() => {
+    if (!highlight.length) return;
+    document.getElementById(`turn-${highlight[0]}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [highlight, showTranscript]);
 
   const retry = async () => {
     setRetrying(true);
@@ -59,7 +65,7 @@ export function MeetingDetailPage() {
   };
 
   const remove = async () => {
-    if (!window.confirm('Delete this meeting and its analysis? This cannot be undone.')) return;
+    if (!window.confirm('Delete this meeting and its report? This cannot be undone.')) return;
     try {
       await withToken((t) => deleteMeeting(t, id));
       navigate('/meetings');
@@ -68,8 +74,21 @@ export function MeetingDetailPage() {
     }
   };
 
-  const insight = meeting?.insight;
-  const turns = meeting?.transcript.filter((t) => !t.systemNotice && t.text?.trim()) ?? [];
+  const turns = useMemo(() => meeting?.transcript.filter((t) => !t.systemNotice && t.text?.trim()) ?? [], [meeting]);
+  const turnsById = useMemo(() => new Map(turns.map((t) => [t.id, t])), [turns]);
+  const showSource = (ids: string[]) => {
+    setHighlight(ids);
+    setShowTranscript(true);
+  };
+
+  const insight = isCurrentInsight(meeting?.insight) ? meeting!.insight : null;
+  const legacy = meeting?.status === 'ready' && meeting.insight && !insight;
+  const cited = (c: CitedText) => (
+    <>
+      {c.text}
+      <SourceLink evidence={c.evidence} turns={turnsById} onShow={showSource} />
+    </>
+  );
 
   return (
     <Layout>
@@ -85,14 +104,12 @@ export function MeetingDetailPage() {
             <div className="min-w-0">
               <h1 className="text-2xl font-semibold text-ink break-words">{meeting.title}</h1>
               <p className="text-sm text-ink-3 mt-1">
-                {formatDateTime(meeting.startedAt)}
+                {formatDateTime(meeting.startedAt)} · {formatDuration(meeting.durationMs)}
+                {meeting.participants.length > 0 && ` · ${meeting.participants.length} participants`}
                 {meeting.meetCode && ` · ${meeting.meetCode}`}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {meeting.status === 'ready' && <OutcomeBadge outcome={insight?.outcome ?? null} />}
-              <Button variant="ghost" onClick={remove}>Delete</Button>
-            </div>
+            <Button variant="ghost" onClick={remove} className="shrink-0 self-start">Delete</Button>
           </div>
 
           {meeting.status !== 'ready' || !insight ? (
@@ -100,82 +117,95 @@ export function MeetingDetailPage() {
               message={
                 meeting.status === 'processing'
                   ? 'This meeting is still being analysed.'
+                  : legacy
+                  ? 'This meeting was analysed with the old sales-scorecard format. Run it again to get the meeting summary and action items.'
                   : `The analysis did not complete${meeting.error ? `: ${meeting.error.slice(0, 200)}` : '.'}`
               }
               action={<Button onClick={retry} disabled={retrying}>{retrying ? 'Analysing…' : 'Run analysis again'}</Button>}
             />
           ) : (
             <>
-              {/* Headline */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <section className="card p-5 lg:col-span-1">
-                  <div className="text-xs uppercase tracking-wide text-ink-3 mb-3">Overall score</div>
-                  <ScoreHero score={insight.overallScore} />
-                  {insight.outcomeReason && <p className="text-sm text-ink-2 mt-4">{insight.outcomeReason}</p>}
-                </section>
-                <section className="card p-5 lg:col-span-2">
-                  <div className="text-xs uppercase tracking-wide text-ink-3 mb-2">How the meeting went</div>
-                  <p className="text-[15px] leading-relaxed text-ink">{insight.summary || 'No summary was produced.'}</p>
-                </section>
-              </div>
+              {/* How it went */}
+              <section className="card p-5 sm:p-6">
+                <div className="flex items-center gap-3 mb-3">
+                  <h2 className="text-xs uppercase tracking-wide text-ink-3">How the meeting went</h2>
+                  <SentimentBadge sentiment={insight.sentiment} size="sm" />
+                </div>
+                {insight.verdict && <p className="text-xl font-semibold text-ink leading-snug">{insight.verdict}</p>}
+                {insight.summary.length > 0 && (
+                  <p className="text-[15px] leading-relaxed text-ink-2 mt-3">
+                    {insight.summary.map((s, i) => (
+                      <span key={i}>{cited(s)} </span>
+                    ))}
+                  </p>
+                )}
+                {insight.nextStep && (
+                  <p className="mt-4 pt-4 border-t border-line text-sm text-ink">
+                    <span className="font-semibold">Next step: </span>
+                    {cited(insight.nextStep)}
+                  </p>
+                )}
+              </section>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <StatTile label="Duration" value={formatDuration(meeting.durationMs)} />
-                <StatTile label="Participants" value={meeting.participants.length || meeting.speakerStats.length} />
-                <StatTile label="Turns spoken" value={turns.length} />
-                <StatTile
-                  label="Skills assessed"
-                  value={`${insight.scorecard.filter((r) => r.score !== null).length}/${insight.scorecard.length}`}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-                <Section title="Sales performance scorecard" subtitle="Each skill rated 1–10. Hover a row for the reasoning." className="lg:col-span-3">
-                  <ScorecardBars rows={insight.scorecard} />
-                </Section>
-                <Section title="Talk time" subtitle="Share of speaking time from the captions." className="lg:col-span-2">
-                  <TalkTime stats={meeting.speakerStats} />
-                </Section>
-              </div>
+              {/* Action items */}
+              <Section
+                title={`Action items (${insight.actionItems.length})`}
+                subtitle="Commitments made during the call. Click a time to see where it was said."
+              >
+                {insight.actionItems.length === 0 ? (
+                  <p className="text-sm text-ink-3">No one committed to a task during this call.</p>
+                ) : (
+                  <div className="overflow-x-auto -mx-5">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wide text-ink-3 border-b border-line">
+                          <th className="font-medium px-5 py-2">Task</th>
+                          <th className="font-medium px-3 py-2">Owner</th>
+                          <th className="font-medium px-3 py-2">Due</th>
+                          <th className="font-medium px-5 py-2 text-right">Said at</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {insight.actionItems.map((a, i) => (
+                          <tr key={i} className="align-top">
+                            <td className="px-5 py-3 text-ink">{a.task}</td>
+                            <td className="px-3 py-3 text-ink whitespace-nowrap font-medium">{a.owner}</td>
+                            <td className="px-3 py-3 text-ink-2 whitespace-nowrap">{a.due || <span className="text-ink-3">—</span>}</td>
+                            <td className="px-5 py-3 text-right">
+                              <SourceLink evidence={a.evidence} turns={turnsById} onShow={showSource} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Section>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <Section title="What went well">
-                  <PointList items={insight.strongPoints} role="good" />
+                <Section title="Talk time" subtitle="Share of speaking time from the captions.">
+                  <TalkTime stats={meeting.speakerStats} />
                 </Section>
-                <Section title="What went wrong">
-                  <PointList items={insight.weakPoints} role="critical" />
+                <Section title="Participants">
+                  {meeting.participants.length ? (
+                    <ul className="flex flex-wrap gap-2">
+                      {meeting.participants.map((p) => (
+                        <li key={p} className="px-2.5 py-1 rounded-full border border-line text-sm text-ink">{p}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-ink-3">No participants were detected.</p>
+                  )}
+                  {insight.limitations.length > 0 && (
+                    <div className="mt-5 pt-4 border-t border-line">
+                      <h3 className="text-xs uppercase tracking-wide text-ink-3 mb-1.5">Report limitations</h3>
+                      <ul className="list-disc pl-5 flex flex-col gap-1 text-sm text-ink-2 marker:text-ink-3">
+                        {insight.limitations.map((l, i) => <li key={i}>{l}</li>)}
+                      </ul>
+                    </div>
+                  )}
                 </Section>
               </div>
-
-              <Section title="How to improve">
-                <PointList items={insight.improvements} role="accent" />
-              </Section>
-
-              <Section title="Manager's assessment">
-                {insight.recommendations.managerAssessment && (
-                  <p className="text-[15px] leading-relaxed text-ink mb-5">{insight.recommendations.managerAssessment}</p>
-                )}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                  <div>
-                    <h3 className="text-sm font-semibold text-ink mb-2">Top strengths</h3>
-                    <Bullets items={insight.recommendations.strengths} />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-ink mb-2">Top weaknesses</h3>
-                    <Bullets items={insight.recommendations.weaknesses} />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-ink mb-2">Next-call actions</h3>
-                    <Bullets items={insight.recommendations.improvements} />
-                  </div>
-                </div>
-                {insight.limitations.length > 0 && (
-                  <div className="mt-5 pt-4 border-t border-line">
-                    <h3 className="text-xs uppercase tracking-wide text-ink-3 mb-1.5">Assessment limitations</h3>
-                    <Bullets items={insight.limitations} />
-                  </div>
-                )}
-              </Section>
             </>
           )}
 
@@ -193,17 +223,28 @@ export function MeetingDetailPage() {
               <span className="text-ink-3">{showTranscript ? '▲' : '▼'}</span>
             </button>
             {showTranscript && (
-              <ol className="border-t border-line px-5 py-4 flex flex-col gap-3 max-h-[600px] overflow-y-auto">
-                {turns.map((t) => (
-                  <li key={t.id} className="flex gap-3 text-sm">
-                    <span className="w-14 shrink-0 text-xs text-ink-3 tabular pt-0.5">{t.timestamp}</span>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-ink">{t.speaker}</span>
-                      {t.isSelf && <span className="text-ink-3 text-xs"> (you)</span>}
-                      <p className="text-ink-2">{t.text}</p>
-                    </div>
-                  </li>
-                ))}
+              <ol className="border-t border-line px-3 py-3 flex flex-col gap-1 max-h-[600px] overflow-y-auto">
+                {turns.map((t) => {
+                  const on = highlight.includes(t.id);
+                  return (
+                    <li
+                      key={t.id}
+                      id={`turn-${t.id}`}
+                      className="flex gap-3 text-sm rounded-md px-2 py-1.5 border-l-2 transition-colors"
+                      style={{
+                        borderColor: on ? 'var(--accent)' : 'transparent',
+                        background: on ? 'color-mix(in oklab, var(--accent) 10%, transparent)' : undefined,
+                      }}
+                    >
+                      <span className="w-14 shrink-0 text-xs text-ink-3 tabular pt-0.5">{t.timestamp}</span>
+                      <div className="min-w-0">
+                        <span className="font-semibold text-ink">{t.speaker}</span>
+                        {t.isSelf && <span className="text-ink-3 text-xs"> (you)</span>}
+                        <p className="text-ink-2">{t.text}</p>
+                      </div>
+                    </li>
+                  );
+                })}
               </ol>
             )}
           </section>

@@ -22,36 +22,39 @@ export interface TranscriptTurn {
   systemNotice?: boolean;
 }
 
-export interface EvidencePoint {
-  point: string;
-  evidence: string;
+export type Sentiment = 'positive' | 'mixed' | 'negative' | 'neutral';
+
+/** A statement in the report plus the ids of the transcript turns it is based on. */
+export interface CitedText {
+  text: string;
+  evidence: string[];
 }
 
-export interface ScorecardRow {
-  category: string;
-  score: number | null;
-  comment: string;
+export interface ActionItem {
+  task: string;
+  owner: string;
+  due: string;
+  evidence: string[];
 }
 
-export type Outcome = 'Successful' | 'Partially Successful' | 'Unsuccessful';
-
+/** Meeting report (insight version 2): how the meeting went and who does what next. */
 export interface Insight {
-  outcome: Outcome | null;
-  outcomeReason: string;
-  overallScore: number | null;
-  summary: string;
-  strongPoints: EvidencePoint[];
-  weakPoints: EvidencePoint[];
-  improvements: EvidencePoint[];
-  scorecard: ScorecardRow[];
-  recommendations: {
-    strengths: string[];
-    weaknesses: string[];
-    improvements: string[];
-    managerAssessment: string;
-  };
+  version: 2;
+  verdict: string;
+  sentiment: Sentiment;
+  summary: CitedText[];
+  nextStep: CitedText | null;
+  actionItems: ActionItem[];
   limitations: string[];
 }
+
+/** Reports created before version 2 (sales scorecard) only keep a summary readable. */
+export interface LegacyInsight {
+  version?: undefined;
+  summary?: string;
+}
+
+export const isCurrentInsight = (i: Insight | LegacyInsight | null | undefined): i is Insight => i?.version === 2;
 
 export interface SpeakerStat {
   speaker: string;
@@ -73,15 +76,16 @@ export interface MeetingSummary {
   durationMs: number;
   participants: string[];
   status: MeetingStatus;
-  outcome: Outcome | null;
-  overallScore: number | null;
+  verdict: string | null;
+  sentiment: Sentiment | null;
+  actionItemCount: number | null;
   createdAt: string;
 }
 
 export interface MeetingDetail extends MeetingSummary {
   transcript: TranscriptTurn[];
   speakerStats: SpeakerStat[];
-  insight: Insight | null;
+  insight: Insight | LegacyInsight | null;
   model: string | null;
   error: string | null;
 }
@@ -124,7 +128,8 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string):
         ...init.headers,
       },
     });
-  } catch {
+  } catch(e) {
+    console.log(e);
     throw new ApiError('Cannot reach the MeetAnalyze server. Check your connection and try again.', 0);
   }
   const data = await res.json().catch(() => null);

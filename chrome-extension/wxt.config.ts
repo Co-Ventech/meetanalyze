@@ -11,8 +11,8 @@ export default defineConfig({
     host_permissions: [
       '*://meet.google.com/*',
       'https://meet.google.com/*',
-      'http://localhost:5000/*',
-      'http://127.0.0.1:5000/*',
+      'http://localhost:2000/*',
+      'http://127.0.0.1:2000/*',
       'https://*.vercel.app/*',
     ],
   },

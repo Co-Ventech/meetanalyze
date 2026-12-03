@@ -85,8 +85,9 @@ export function useRealtimeTranscription() {
     try {
       await sendToMeetTab({ type: 'STOP_CAPTURE' });
     } catch {
-      // Meet tab is gone: just mark capture stopped
+      // Meet tab is gone: mark capture stopped and send what was captured
       await browser.storage.local.set({ isRecording: false, partialTranscript: null, captionsOn: false });
+      await browser.runtime.sendMessage({ type: 'SUBMIT_LAST_CAPTURE' }).catch(() => {});
     }
   }, [sendToMeetTab]);
 

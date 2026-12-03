@@ -2,12 +2,18 @@ import { AuthError, getSession, meetingDashboardUrl, submitMeeting } from './com
 import type { CaptureMeta, MeetingSubmission, TranscriptTurn } from './common/types';
 
 /**
- * Sends a meeting for analysis as soon as it ends: when the user leaves the call (reported by the
- * content script) or closes the Meet tab while capturing.
+ * The one place meetings are sent for analysis: when a capture ends (call left or Stop pressed,
+ * reported by the content script), when the Meet tab is closed while capturing, or when the popup
+ * asks to (re)submit the last capture.
  */
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message: any) => {
     if (message?.type === 'MEETING_ENDED') submitEndedMeeting(message.meta, message.transcript);
+    if (message?.type === 'SUBMIT_LAST_CAPTURE') {
+      browser.storage.local.get(['captureMeta', 'finalTranscripts']).then((stored) => {
+        submitEndedMeeting(stored.captureMeta as CaptureMeta, (stored.finalTranscripts as TranscriptTurn[]) ?? []);
+      });
+    }
   });
 
   browser.tabs.onRemoved.addListener(async () => {
@@ -29,7 +35,8 @@ async function submitEndedMeeting(meta: CaptureMeta, transcript: TranscriptTurn[
   if (!meta || !transcript?.some((t) => !t.systemNotice && t.text?.trim())) return;
 
   const { lastSubmission } = (await browser.storage.local.get('lastSubmission')) as { lastSubmission?: MeetingSubmission };
-  if (lastSubmission?.startedAt === meta.startedAt && lastSubmission.status !== 'signed_out') return;
+  // Once per capture; a failed or signed-out attempt can be retried.
+  if (lastSubmission?.startedAt === meta.startedAt && (lastSubmission.status === 'processing' || lastSubmission.status === 'ready')) return;
 
   const { startedAt } = meta;
   const session = await getSession();

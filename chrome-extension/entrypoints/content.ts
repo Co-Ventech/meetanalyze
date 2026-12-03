@@ -3,6 +3,7 @@ import { cleanName, isInvalidName, toName } from './utils/participant-names';
 import { createCaptionCapture } from './utils/caption-capture';
 
 const SELF_LABEL = 'You';
+const AUTO_START_CHECK_MS = 2000;
 const NAME_NODE = 'div.zWGUkf, [role="heading"][aria-level="3"]';
 const ICON_CLASSES = '.google-material-icons, .material-icons, [class*="material-symbols"]';
 
@@ -133,11 +134,37 @@ export default defineContentScript({
       cleanName,
       isInvalidName,
       getParticipantNames,
-      onMeetingEnded: (meta, transcript) => {
+      onCaptureEnded: (meta, transcript) => {
         browser.runtime.sendMessage({ type: 'MEETING_ENDED', meta, transcript }).catch(() => {});
       },
     });
-    captions.restore();
+
+    // Auto-capture: start as soon as the user is in a call, if they are signed in and haven't
+    // turned it off (in the popup, or by pressing Stop during this call).
+    let autoChecking = false;
+    const maybeAutoStart = async () => {
+      if (autoChecking || captions.isCapturing() || captions.autoCaptureOff()) return;
+      if (!document.querySelector(MEET_SELECTORS.inCallIndicator)) return;
+      autoChecking = true;
+      try {
+        const { authSession, autoCapture } = (await browser.storage.local.get(['authSession', 'autoCapture'])) as {
+          authSession?: { token?: string };
+          autoCapture?: boolean;
+        };
+        if (!authSession?.token || autoCapture === false) return;
+        if (await captions.otherCaptureActive()) return;
+        captions.start();
+      } catch {
+        // extension context invalidated (extension reloaded)
+      } finally {
+        autoChecking = false;
+      }
+    };
+
+    captions.restore().then(() => {
+      maybeAutoStart();
+      setInterval(maybeAutoStart, AUTO_START_CHECK_MS);
+    });
 
     browser.runtime.onMessage.addListener((message: unknown, _sender: unknown, sendResponse: (res?: unknown) => void) => {
       const msg = message as { type?: string } | undefined;
@@ -150,7 +177,7 @@ export default defineContentScript({
           sendResponse({ success: true });
           return true;
         case 'STOP_CAPTURE':
-          captions.stop();
+          captions.stop({ manual: true });
           sendResponse({ success: true });
           return true;
         default:
