@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { login, register } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Button } from '../components/ui';
@@ -26,7 +26,7 @@ const inputClass =
   'w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:border-accent';
 
 export function LoginPage() {
-  const { setSession } = useAuth();
+  const { session, setSession } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from || '/meetings';
@@ -34,6 +34,9 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Already signed in (e.g. coming from the extension's Sign in button): nothing to enter.
+  if (session) return <Navigate to={from} replace />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

@@ -11,7 +11,7 @@ export interface AuthSession {
   user: { user_id: string; name: string; email: string };
 }
 
-const AUTH_KEY = 'authSession';
+export const AUTH_KEY = 'authSession';
 
 export async function getSession(): Promise<AuthSession | null> {
   try {
@@ -33,20 +33,6 @@ async function readError(res: Response): Promise<string> {
     if (data?.message) return data.message;
   } catch {}
   return `Server returned HTTP ${res.status}`;
-}
-
-export async function login(email: string, password: string): Promise<AuthSession> {
-  const res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!res.ok) throw new Error(await readError(res));
-  const data = await res.json();
-  const session: AuthSession = { token: data?.data?.accessToken, user: data?.data?.user };
-  if (!session.token) throw new Error('Login succeeded but no token was returned.');
-  await browser.storage.local.set({ [AUTH_KEY]: session });
-  return session;
 }
 
 export class AuthError extends Error {}

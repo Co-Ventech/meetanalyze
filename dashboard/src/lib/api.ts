@@ -115,6 +115,8 @@ export function saveSession(s: Session | null) {
   } catch {
     // storage unavailable: session lasts for this page only
   }
+  // Let the MeetAnalyze extension (content script on this page) mirror the signed-in account.
+  window.postMessage({ source: 'meetanalyze-dashboard', type: 'SESSION', session: s }, window.location.origin);
 }
 
 async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {

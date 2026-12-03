@@ -1,70 +1,26 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect } from 'react';
 import { checkLinkConnection } from '../utils/check-google-meet-connection';
 import { toName } from '../utils/participant-names';
 import { useRealtimeTranscription } from './hooks/useRealtimeTranscription';
-import { DASHBOARD_URL, clearSession, getSession, login, type AuthSession } from '../common/api';
+import { AUTH_KEY, DASHBOARD_URL, clearSession, getSession, type AuthSession } from '../common/api';
 
-function LoginForm({ onLoggedIn }: { onLoggedIn: (s: AuthSession) => void }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      onLoggedIn(await login(email.trim(), password));
-    } catch (err: any) {
-      setError(err?.message || 'Sign in failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+function SignInPrompt() {
+  // Credentials are only ever entered on the dashboard; it hands the account to the extension.
+  const openLogin = () => browser.tabs.create({ url: `${DASHBOARD_URL}/login` });
   return (
-    <form onSubmit={submit} className="bg-slate-950/70 border border-slate-800 rounded-md p-3 flex flex-col gap-2">
+    <div className="bg-slate-950/70 border border-slate-800 rounded-md p-3 flex flex-col gap-2">
       <p className="text-xs text-slate-300 font-medium">Sign in to save meetings to your dashboard</p>
-      <input
-        type="email"
-        name="email"
-        autoComplete="email"
-        required
-        placeholder="Email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        className="px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-      />
-      <input
-        type="password"
-        name="password"
-        autoComplete="current-password"
-        required
-        placeholder="Password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        className="px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-      />
-      {error && <p className="text-[11px] text-rose-300">{error}</p>}
-      <div className="flex items-center justify-between gap-2">
-        <a
-          href={`${DASHBOARD_URL}/register`}
-          target="_blank"
-          rel="noreferrer"
-          className="text-[11px] text-slate-400 hover:text-blue-400 underline"
-        >
-          Create an account
-        </a>
-        <button
-          type="submit"
-          disabled={busy}
-          className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-medium rounded cursor-pointer"
-        >
-          {busy ? 'Signing in…' : 'Sign in'}
-        </button>
-      </div>
-    </form>
+      <p className="text-[11px] text-slate-400">
+        You'll sign in on the dashboard, then this extension picks up your account automatically.
+      </p>
+      <button
+        type="button"
+        onClick={openLogin}
+        className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded cursor-pointer"
+      >
+        Sign in
+      </button>
+    </div>
   );
 }
 
@@ -107,7 +63,13 @@ function App() {
       setSession(s);
       setSessionLoaded(true);
     });
+    // The dashboard signs the extension in/out while the popup is open.
+    const onStorage = (changes: Record<string, any>, area: string) => {
+      if (area === 'local' && AUTH_KEY in changes) getSession().then(setSession);
+    };
+    browser.storage.onChanged.addListener(onStorage);
     browser.storage.local.get('autoCapture').then((v) => setAutoCapture(v.autoCapture !== false));
+    return () => browser.storage.onChanged.removeListener(onStorage);
   }, []);
 
   const toggleAutoCapture = async () => {
@@ -190,7 +152,7 @@ function App() {
           </button>
         </div>
       </div>
-      {sessionLoaded && !session && <LoginForm onLoggedIn={setSession} />}
+      {sessionLoaded && !session && <SignInPrompt />}
       {session && (
         <div className="flex items-center justify-between text-[11px] text-slate-400">
           <span className="truncate">
